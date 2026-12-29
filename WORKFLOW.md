@@ -1,6 +1,6 @@
 # Silence! Radio 元数据与歌词（LRC）工作流
 
-> 状态（2026-12-29）：元数据（标签 / 改名 / 日期 / 封面）已全部写入；歌词阶段按新口径（中文口播为主 + 可选清晰英文歌曲歌词）重新设计中，尚未开始转写。
+> 状态（2026-12-29）：元数据（标签 / 改名 / 日期 / 封面）与歌词（中文口播 LRC，18 期有内容 + 4 期无口播仅头部）均已完成；英文歌曲歌词（D-opt）经评估放弃；简介按用户要求全部留空。
 > 文档日期：2026-12-29
 
 ## 1. 目标与范围
@@ -65,16 +65,19 @@ Silence! Radio/
 │   ├── apply_metadata.py    # ② 备份 + 原地写标签 + 改名（默认 dry-run）
 │   ├── fetch_dates.py       # ②a B 站投稿发布时间 → manifest.csv 的 date 列
 │   ├── prepare_covers.py    # ②b cover/*.avif → JPEG 并把封面分配到 manifest.csv 的 cover 列
-│   ├── transcribe_lrc.py    # ③ faster-whisper 转写 → .lrc/.srt/.json
-│   ├── download_models.py   # 下载模型到 models/
+│   ├── transcribe_lrc.py    # ③a D2 原始转写 pass（--raw-only）→ work/ep_NNN.json
+│   ├── classify_audio.py    # ③ D1 YAMNet 声学分段（口播/歌唱/音乐）→ work/ep_NNN.timeline.json
+│   ├── detect_lang.py       # ③b D2b 逐行语言检测（zh/en…）→ work/ep_NNN.lid.json
+│   ├── build_lrc.py         # ③c D3 过滤组装最终中文口播 LRC
+│   ├── download_models.py   # 下载模型到 models/（whisper 两个 + yamnet）
 │   └── check_env.py         # 环境/模型/资产状态检查（只读）
-├── 【Silence! Radio】 #036.m4a   # 最终文件（待执行阶段生成）
-└── 【Silence! Radio】 #036.lrc   # 最终歌词（待执行阶段生成）
+├── 【Silence! Radio】 #036.m4a   # 最终音频
+└── 【Silence! Radio】 #036.lrc   # 最终歌词（中文口播字幕，sidecar，与音频同名）
 ```
 
 备份目录：`..\_backup_SilenceRadio\`（仓库外，`#NNN__原文件名`）。
 
-## 5. 完整流程（待确认后按序执行）
+## 5. 完整流程
 
 > 以下命令在 Git Bash 中、仓库根目录执行；PowerShell 把 `.venv/Scripts/python.exe` 换成 `.venv\Scripts\python.exe`。
 
@@ -105,16 +108,20 @@ cp .venv/Lib/site-packages/imageio_ffmpeg/binaries/ffmpeg-win-x86_64-*.exe .venv
 - 后续补日期/简介/封面：填好 `manifest.csv` 对应列 → 再跑 `--apply`（已改名文件会被重新定位并更新标签）。
 - 回滚：`git checkout -- <文件>` / `git lfs pull` 恢复原文件；或从备份目录取回。
 
-### 阶段 D：转写生成 LRC（先单期，再全量）
+### 阶段 D：歌词流水线（新口径：仅中文口播；D1 → D2 → D2b → D3 四步，每步可断点续跑）
 ```bash
-.venv/Scripts/python.exe tools/transcribe_lrc.py --only 36          # 单期试跑/验收
-.venv/Scripts/python.exe tools/transcribe_lrc.py                    # 其余全部（已有 lrc 自动跳过）
-.venv/Scripts/python.exe tools/transcribe_lrc.py --only 36 --force  # 重做某期
-.venv/Scripts/python.exe tools/transcribe_lrc.py --model large-v3-turbo --only 38  # 换模型
+.venv/Scripts/python.exe tools/classify_audio.py --only 36        # D1 声学分段（CPU，~10s/期）
+.venv/Scripts/python.exe tools/classify_audio.py                  # 全部 22 期
+.venv/Scripts/python.exe tools/transcribe_lrc.py --raw-only --only 36   # D2 原始转写（GPU）
+.venv/Scripts/python.exe tools/transcribe_lrc.py --raw-only             # 其余（已有 json 跳过）
+.venv/Scripts/python.exe tools/detect_lang.py --only 36           # D2b 逐行语言检测（GPU，~15-30s/期）
+.venv/Scripts/python.exe tools/detect_lang.py                     # 全部
+.venv/Scripts/python.exe tools/build_lrc.py --only 36 --show-dropped 20  # D3 过滤组装（秒级，可反复调参）
+.venv/Scripts/python.exe tools/build_lrc.py --force               # 全部重做
 ```
-- 产出：`【Silence! Radio】 #NNN.lrc`（根目录，最终交付）、`work/ep_NNN.srt`（校对用）、`work/ep_NNN.json`（段/词级原始时间戳，便于重排）。
-- 断点续跑：已有 `.lrc` 的期号直接跳过。
-- 可调参数：`--max-chars 24`、`--min-gap 0.8`、`--beam-size 5`、`--language zh|auto`、`--no-vad`、`--initial-prompt`。
+- 产出：`【Silence! Radio】 #NNN.lrc`（根目录，最终交付）、`work/ep_NNN.srt`（过滤后校对用）；`work/` 中保留 `ep_NNN.json`（D2 原始）、`ep_NNN.timeline.json`（D1）、`ep_NNN.lid.json`（D2b）、`ep_NNN.raw.lrc/.raw.srt`（D2 未过滤版）。
+- D3 只读 `work/`，调过滤规则后重跑秒级完成，无需重跑 GPU 步骤。
+- 无中文口播的期（纯音乐/混音集）最终只输出 4 行头部（`[ti][ar][al][offset]`）。
 
 ### 阶段 E：验收
 ```bash
@@ -132,26 +139,49 @@ git commit -m "metadata + lrc ..."
 - `.lrc`/清单/脚本为纯文本走普通 git；`.m4a` 走 LFS（`*.m4a filter=lfs` 已配置）。
 - 建议：标签写好后**一次性提交**，避免反复提交造成 LFS 多次膨胀。
 
-## 6. 转写与 LRC 生成规则（transcribe_lrc.py）
+## 6. 歌词流水线规则（D1 → D2 → D2b → D3；口径：仅中文口播）
 
-1. **模型/解码**：faster-whisper `large-v3`（float16，GPU），VAD 过滤（Silero，`min_silence_duration_ms=500`）跳过纯音乐/静音，`word_timestamps=True`，`beam_size=5`，`condition_on_previous_text=False`（防重复循环），`initial_prompt` 提示节目名/作者并引导简体输出，`temperature` 回退与 `no_speech_threshold=0.6 / log_prob_threshold=-1.0 / compression_ratio_threshold=2.4` 为库默认防幻觉机制。
-2. **过滤**：`no_speech_prob>0.65 且 avg_logprob<-0.9` 的段丢弃；常见 Whisper 幻觉模板（"请不吝点赞/订阅转发/字幕由…提供/Amara.org/谢谢观看"等）丢弃；纯标点行丢弃；连续重复行去重。
-3. **断行**：以 Whisper 段为自然短语单元，段内基于词级时间戳——句末标点（。！？；）必断；逗号/顿号/冒号类且行已 ≥14 字断；词间停顿 ≥0.8 s 断；单行超过 24 字（且已 ≥4 字）断。随后做**跨段碎片合并**：仅当间隔 ≤0.3 s、合并后 ≤24 字，且满足「上一行 ≤4 字碎片 / 下一行是 ASCII 续词（如 `'s go`）/ 上一行以逗号类标点结尾」之一时并回一行（修复 `Let`+`'s go`、`波动加剧`+`亚洲股市多数走低` 这类被段边界拆断的情况）。
-   另：段级过滤「紧邻且文本完全相同的段」（Whisper 循环幻觉）与连续重复行；标点规范化把中文后的半角 `, ? ! ; :` 转全角。
-4. **文本**：OpenCC `t2s` 繁转简；去 CJK 之间多余空格；英文词间保留空格。
-5. **LRC 格式**：UTF-8，`[mm:ss.xx]`（分钟位可 ≥60，例如 `[72:05.30]`，符合 LRC 惯例）；行起点 = 首词起点；头部 `[ti][ar][al][offset:0]` 取自清单。
-6. **语言**：默认 `--language zh`（口播稳定出简体）。中英混歌时若发现英文歌被转成中文，可对个别期用 `--language auto --force` 对比后再定。
+**口径（2026-12-29 确认）**：LRC 仅收录**中文口播字幕**；歌曲唱词（中/英）与纯音乐不收录；歌曲内清晰英文歌词为可选增强，评估后放弃（见 §7）。
 
-## 7. 歌曲歌词增强（二期，可选，默认不做）
+### D1 声学分段（`classify_audio.py`，YAMNet ONNX，CPU，约 10 s/期）
+- 模型：`models/yamnet/`（jafet21/yamnetonnx，16 MB ONNX + class map），输入 16 kHz 原始波形，**整期一次性推理**（帧中心 `(i+1)*0.48 s`；不分块避免 0.48 s 步长不对齐导致的累积漂移）。
+- 每帧取 521 类概率的三组最大值：`speech`（Speech/Male/Female speech/Conversation/Narration/Shout/Whispering…）、`singing`（Singing/Vocal music/Choir/Rapping/Humming…）、`music`（Music/* music/Song…）。
+- 帧标签：`speech`（speech≥0.30 且 ≥singing）/ `singing`（singing≥0.10 且 >speech）/ `music`（music≥0.2）/ `other`；5 帧（2.4 s）多数平滑后合并为段（<1.5 s 并入邻段）。
+- 产出 `work/ep_NNN.timeline.json`：逐帧三分 + 分段。**注意**：本栏目主持常垫乐口播，YAMNet speech 分数在垫乐口播里只有 0.0–0.2，不能当硬阈值用；分段主要用于统计、QA 与后续参考。
 
-- 主链路对歌曲段已有识别能力但准确率低于口播；如需提升：对音乐占比高的期数（如 `#046/#064/#068/#080`）用 **Demucs `htdemucs`** 做人声分离（`--two-stems=vocals`），再对人声轨跑同一条 ASR，合并结果。
-- 需额外安装 torch + demucs（数 GB）；建议先拿 1 期做 A/B 评估收益再决定。
+### D2 原始转写（`transcribe_lrc.py --raw-only`，faster-whisper large-v3，GPU）
+1. **模型/解码**：float16 GPU，Silero VAD 过滤（`min_silence_duration_ms=500`，实测把大部分演唱段挡掉），`word_timestamps=True`，`beam_size=5`，`condition_on_previous_text=False`（防重复循环），`initial_prompt` 引导简体，`no_speech_threshold=0.6 / log_prob_threshold=-1.0 / compression_ratio_threshold=2.4`。
+2. **过滤**：`no_speech_prob>0.65 且 avg_logprob<-0.9` 的段丢弃；常见 Whisper 幻觉模板（"请不吝点赞/订阅转发/字幕由…提供/Amara.org/谢谢观看"等）丢弃；纯标点行丢弃；背靠背完全相同的段/连续重复行去重。
+3. **断行**：以 Whisper 段为自然短语单元，段内基于词级时间戳——句末标点（。！？；）必断；逗号/顿号/冒号类且行已 ≥14 字断；词间停顿 ≥0.8 s 断；单行超过 24 字（且已 ≥4 字）断。随后**跨段碎片合并**：间隔 ≤0.3 s、合并后 ≤24 字，且满足「上一行 ≤4 字碎片 / 下一行是 ASCII 续词（如 `'s go`）/ 上一行以逗号类标点结尾」之一时并回一行。
+4. **文本**：OpenCC `t2s` 繁转简；去 CJK 之间多余空格；英文词间保留空格；中文后的半角 `, ? ! ; :` 转全角。
+5. 产出 `work/ep_NNN.json`（行 + 段/词级原始时间戳）+ `ep_NNN.raw.lrc/.raw.srt`（未过滤调试版）。
+6. **已知局限**：`--language zh` 会把非中文人声（英文歌词/念白）翻译成中文（如 #076），并偶发 initial_prompt 泄漏（如 #070/#074）——交给 D2b/D3 剔除。
+
+### D2b 逐行语言检测（`detect_lang.py`，Whisper 编码器，GPU，约 15–30 s/期）
+- 相邻候选行（间隔 ≤2 s 且簇跨度 ≤26 s）聚成一簇，共用 1 个 30 s 窗口（从簇首行前 5 s 起）提取 mel 特征并批处理（batch 8/16）编码，`detect_language` 得到语言与概率；整簇行继承该语言标签。
+- 产出 `work/ep_NNN.lid.json`。作用：识别英文歌曲/念白（如 #050 1515–1558s 的英文唱词、#076 整段英文念白、#068/#070/#074 纯音乐集），供 D3 只保留 zh 行。
+
+### D3 过滤组装（`build_lrc.py`，纯 CPU 秒级）
+逐候选行检查，满足任一即剔除（带原因统计）：
+1. `long`：行时长 > 25 s（畸形/塌缩行）；
+2. `prompt`：与 initial_prompt 的 bigram 重合 ≥0.5，或短行是 prompt 子串，或含特征短语（以下是/普通话录音/与嘉宾聊天/中英文歌曲演唱/中间穿插）。比较前先从 prompt 剔除节目名 `Silence! Radio`、`MagnivincentW`、`电台节目`（避免误伤提到节目名的真实口播）；
+3. `boiler`：套话/幻觉模板（中文字幕/字幕由…提供/Amara.org/谢谢观看/Thanks for watching/Outro Music/订阅转发…）；
+4. `lang:xx`：语言非 zh（如 en 的英文唱词、口头禅 "Let's go"、英文念白）；
+5. `singing`：mean singing ≥0.30 且 mean speech <0.30。
+- **不对 YAMNet speech 分数设硬阈值**（垫乐口播会被误杀）。
+- 产出 `【Silence! Radio】 #NNN.lrc`（UTF-8，`[mm:ss.xx]`，分钟位可 ≥60；头部 `[ti][ar][al][offset:0]` 取自清单）+ `work/ep_NNN.srt`。
+- 无中文口播的期（已核实 #068/#070/#074/#076 为纯音乐/混音/英文人声集，Silero VAD 几乎测不到语音）：输出仅含 4 行头部的空 LRC。
+
+## 7. 歌曲内英文歌词（D-opt，可选增强）：评估后放弃
+
+- 按约定做了时间盒评估：Silero VAD 只放行少量英文人声片段（如 #050 的英文唱词 "When I close my eyes at night…"、#076 的英文念白），这些确实可被语言检测标出；但要系统覆盖歌曲内清晰英文唱词，需要对整期音乐段**另跑关闭 VAD 的 `language=en` 全量转写**（约 21 小时音频、GPU 约 1 小时+）并设计严格质量门，且 VAD 是否放行因歌而异 → 覆盖不稳定、人工调参成本高，属于「工作量显著增大且效果不确定」。
+- 结论：按用户口径**放弃 D-opt**，最终 LRC 不包含歌曲唱词。
 
 ## 8. 增量维护
 
-- **新一期**：音频放入根目录（任意旧/新命名）→ `build_manifest.py` → `apply_metadata.py --apply` → `transcribe_lrc.py`。
-- **补字段**：编辑 `manifest.csv` 的 `date`/`description`/`cover` → `apply_metadata.py --apply`。
-- **重做歌词**：删对应 `.lrc` 或加 `--force` 重跑。
+- **新一期**：音频放入根目录（任意旧/新命名）→ `build_manifest.py` → `apply_metadata.py --apply` → `classify_audio.py` → `transcribe_lrc.py --raw-only` → `detect_lang.py` → `build_lrc.py`（各步均自动跳过已完成期号）。
+- **补字段**：编辑 `manifest.csv` 的 `date`/`cover`（`description` 目前留空）→ `apply_metadata.py --apply`。
+- **重做歌词**：删对应 `.lrc` 或 `build_lrc.py --force`（仅重做过滤）；若改了转写参数则 `transcribe_lrc.py --raw-only --force` 后依次重跑 D2b/D3。
 
 ## 9. 风险、回滚与体积
 
@@ -159,7 +189,8 @@ git commit -m "metadata + lrc ..."
 |---|---|
 | 原地改写损坏文件 | 写前备份到 `..\_backup_SilenceRadio\`；原文件已在 git/LFS 历史中可恢复；mutagen 只改容器索引不重编码 |
 | LFS 体积翻倍（+1.7 GB） | 标签一次写好只提交一次；`.venv/models/work` 已 gitignore |
-| 歌曲段识别差/英文歌被转中文 | 人声分离增强（二期）；`--language auto` 对比；Subtitle Edit 人工校对 `.srt` |
+| 非中文人声/英文歌词混入 | D2b 语言检测（保留 zh 簇）+ D3 prompt 泄漏/套话过滤；实测剔除了 #050 英文唱词、#076 英文念白与幻觉段；纯音乐/混音集只输出头部 LRC |
+| 垫乐口播被误删 | D3 不设 speech 分数硬阈值，仅用语言+套话+歌唱/畸形规则；QA 确认 6 条提节目名的真实口播未被误删 |
 | 显存不足（8 GB） | 默认 float16 可跑 large-v3；必要时 `--compute-type int8_float16` 或 `--model large-v3-turbo` |
 | 模型下载慢/中断 | 重跑 `download_models.py` 续传；已存在 model.bin 自动跳过 |
 
@@ -176,6 +207,9 @@ git commit -m "metadata + lrc ..."
 - [x] 本文档
 - [x] **阶段 C**（2026-12-29）：22 期改名 + 基础标签已执行并提交（`92f9898`），备份在 `..\_backup_SilenceRadio\`
 - [x] **日期与封面补充**（2026-12-29）：`fetch_dates.py` 抓取 B 站 22 期发布时间写入 `date`；`prepare_covers.py` 将 5 张 AVIF 转 JPEG 并按 `#NN` 规则分配（4 期特定 + 18 期默认）；`apply_metadata.py --apply` 已写入 `©day` + `covr`，22/22 校验通过
-- [ ] **阶段 D**：`transcribe_lrc.py` 全量（等确认；建议接通电源）
-- [ ] **阶段 F**：git 提交（各阶段随完成随提交）
-- [ ] 用户后续提供：简介（description）
+- [x] **阶段 D 歌词流水线**（2026-12-29）：D1 声学分段 22 期 + D2 原始转写 22 期 + D2b 逐行语言检测 22 期 + D3 过滤组装 22 期 全部完成。
+  结果：18 期含中文口播（111–438 行，共 3860 行）；#068/#070/#074/#076 经核实为纯音乐/混音/英文人声集，无中文口播，LRC 仅含 4 行头部。
+  QA：全部 LRC 头部/时间格式正确、时间单调递增、最长行 ≤25 字；无 initial_prompt 泄漏或套话残留；提到节目名的真实口播未被误删；#050 的英文唱词段整段剔除。
+- [x] **D-opt 英文歌曲歌词**：经评估（需整段无 VAD 英文重跑 + 调参，工作量显著增大且覆盖不稳定）按口径放弃，见 §7
+- [x] **简介**：用户确认全部留空，不写入 `©cmt`
+- [x] **git**：每个阶段完成后提交并推送（见提交历史）

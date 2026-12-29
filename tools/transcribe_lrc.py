@@ -315,6 +315,8 @@ def main() -> None:
     ap.add_argument("--no-vad", action="store_true", help="关闭 Silero VAD 过滤")
     ap.add_argument("--threads", type=int, default=0, help="CPU 线程数（0=自动）")
     ap.add_argument("--force", action="store_true", help="已有 .lrc 也重新生成")
+    ap.add_argument("--raw-only", action="store_true",
+                    help="D2 原始转写 pass：只写 work/ep_NNN.json（+ ep_NNN.raw.lrc/.raw.srt 供调试），不写最终 sidecar .lrc")
     ap.add_argument("--out-dir", default=str(ROOT), help=".lrc 输出目录（默认仓库根目录）")
     ap.add_argument("--work-dir", default=str(WORK_DIR), help=".srt/.json 输出目录（默认 work/）")
     ap.add_argument("--no-srt", action="store_true")
@@ -351,8 +353,9 @@ def main() -> None:
             failed += 1
             continue
         lrc_path = out_dir / lrc_name_for(ep)
-        if lrc_path.exists() and not args.force:
-            print(f"#{ep:03d} 跳过：{lrc_path.name} 已存在（--force 可重做）")
+        done_path = (work_dir / f"ep_{ep:03d}.json") if args.raw_only else lrc_path
+        if done_path.exists() and not args.force:
+            print(f"#{ep:03d} 跳过：{done_path.name} 已存在（--force 可重做）")
             skipped += 1
             continue
 
@@ -395,9 +398,17 @@ def main() -> None:
 
         lines, stats = postprocess(raw, args.max_chars, args.min_gap)
         header = {"title": r["title"], "artist": r["artist"], "album": r["album"]}
-        atomic_write(lrc_path, render_lrc(header, lines))
-        if not args.no_srt:
-            atomic_write(work_dir / f"ep_{ep:03d}.srt", render_srt(lines))
+        if args.raw_only:
+            # D2: raw pass only; final sidecar .lrc is produced later by build_lrc.py after D1 filtering
+            main_out = work_dir / f"ep_{ep:03d}.raw.lrc"
+            atomic_write(main_out, render_lrc(header, lines))
+            if not args.no_srt:
+                atomic_write(work_dir / f"ep_{ep:03d}.raw.srt", render_srt(lines))
+        else:
+            main_out = lrc_path
+            atomic_write(lrc_path, render_lrc(header, lines))
+            if not args.no_srt:
+                atomic_write(work_dir / f"ep_{ep:03d}.srt", render_srt(lines))
         if not args.no_json:
             payload = {
                 "episode": ep, "audio": audio.name, "model": model_ref,
@@ -417,7 +428,7 @@ def main() -> None:
             f" | 语言 {info.language} {info.language_probability:.2f}",
             flush=True,
         )
-        print(f"    -> {lrc_path}\n", flush=True)
+        print(f"    -> {main_out}\n", flush=True)
         ok += 1
 
     print(f"汇总: 成功 {ok}，跳过 {skipped}，失败 {failed}")
