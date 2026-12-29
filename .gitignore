@@ -1,0 +1,7 @@
+# local environment / caches / intermediate outputs (never commit)
+.venv/
+__pycache__/
+*.pyc
+models/
+work/
+*.tmp

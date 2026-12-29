@@ -1,0 +1,9 @@
+# Python 3.12 (venv .venv, created with uv)
+# Install:  uv pip install --python .venv/Scripts/python.exe -r tools/requirements.txt
+mutagen==1.48.1
+faster-whisper==1.2.1
+av==16.1.0
+opencc-python-reimplemented==0.1.7
+imageio-ffmpeg==0.8.2
+nvidia-cublas-cu12==12.9.2.10
+nvidia-cudnn-cu12==9.29.0.40
