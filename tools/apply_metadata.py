@@ -163,20 +163,20 @@ def main() -> None:
         op.append("写标签[" + ",".join(k.encode("unicode_escape").decode() if k.startswith("\xa9") else k for k in vals) + "]")
         if target != cur:
             op.append(f"改名 {cur.name} -> {target.name}")
+        # one backup per episode: any existing #NNN__* file counts (the file may have been renamed since)
+        existing_bak = sorted(backup_dir.glob(f"#{ep:03d}__*")) if backup_dir.exists() else []
+        bak = existing_bak[0] if existing_bak else backup_dir / f"#{ep:03d}__{cur.name}"
         if not args.no_backup:
-            bak = backup_dir / f"#{ep:03d}__{cur.name}"
-            op.append(f"备份->{backup_dir.name}/{'已有' if bak.exists() else bak.name}")
+            op.append(f"备份->{backup_dir.name}/{'已有' if existing_bak else bak.name}")
         print(f"#{ep:03d} {r['title']}")
         print(f"   当前: {cur.name}")
         print(f"    计划: {'; '.join(op)}")
         if not args.apply:
             continue
 
-        if not args.no_backup:
+        if not args.no_backup and not existing_bak:
             backup_dir.mkdir(parents=True, exist_ok=True)
-            bak = backup_dir / f"#{ep:03d}__{cur.name}"
-            if not bak.exists():
-                shutil.copy2(cur, bak)
+            shutil.copy2(cur, bak)
         write_tags(cur, r)
         if target != cur:
             cur.rename(target)
